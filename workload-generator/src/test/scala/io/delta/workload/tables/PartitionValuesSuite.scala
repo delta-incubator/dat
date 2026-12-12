@@ -415,7 +415,11 @@ class PartitionValuesSuite extends WorkloadTestSuite("partition_values")
     test(s"partition_serializations_$kind") {
       setForTest("spark.sql.session.timeZone", "UTC")
       setForTest("spark.sql.ansi.enabled", "false")
-      val formats = timestampPartitionFormats
+      val formats = timestampPartitionFormats.map { case (label, raw, instant, wall) =>
+        // Instant partitions need an offset; NTZ retains the offset-free fraction spellings.
+        val input = if (kind == "timestamp" && label.contains("_fraction_")) raw + "Z" else raw
+        (label, input, instant, wall)
+      }
       require(formats.size == 62)
       val expectedSchema = new StructType().add("id", IntegerType).add("p", valueType)
       val keys = formats.zipWithIndex.map { case ((_, _, instant, wall), index) =>
@@ -471,15 +475,16 @@ class PartitionValuesSuite extends WorkloadTestSuite("partition_values")
         val key = keys(row.getInt(0))
         key >= lower && key < upper
       }
+      val offset = if (kind == "timestamp") "Z" else ""
       checkLiteralRead(table, "fraction_range", expectedSchema,
         selected("2024-02-29T12:34:56.100000", "2024-02-29T12:34:56.123456"),
-        predicate = s"p >= $sqlType '2024-02-29 12:34:56.100000' AND " +
-          s"p < $sqlType '2024-02-29 12:34:56.123456'")
+        predicate = s"p >= $sqlType '2024-02-29 12:34:56.100000$offset' AND " +
+          s"p < $sqlType '2024-02-29 12:34:56.123456$offset'")
       checkLiteralRead(table, "before_noon", expectedSchema,
         selected("2024-02-29T00:00:00", "2024-02-29T12:00:00"),
-        predicate = s"p < $sqlType '2024-02-29 12:00:00'")
+        predicate = s"p < $sqlType '2024-02-29 12:00:00$offset'")
       checkLiteralRead(table, "miss", expectedSchema, Seq.empty,
-        predicate = s"p < $sqlType '2024-02-29 00:00:00'")
+        predicate = s"p < $sqlType '2024-02-29 00:00:00$offset'")
       checkLiteralSnapshot(table, expectedSchema, Seq("p"))
       checkLiteralSnapshot(table, expectedSchema, Seq("p"), version = 1L)
     }

@@ -1944,19 +1944,18 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
 
   // Complex filter row semantics. File counts do not prove filter pushdown.
   test("complex_filters_month_timestamp") {
-    // Read specs have no timezone field; use UTC through queued capture and every replay.
-    require(spark.conf.get("spark.sql.session.timeZone") == "UTC")
-    sql("CREATE TABLE tbl (id INT, ts TIMESTAMP) USING delta")
+    // NTZ keeps calendar-month predicates independent of the consumer's session timezone.
+    sql("CREATE TABLE tbl (id INT, ts TIMESTAMP_NTZ) USING delta")
     val rows = Seq(
-      "(1, TIMESTAMP'2023-12-31 23:59:59.999999')",
-      "(2, TIMESTAMP'2024-01-01 00:00:00')",
-      "(3, TIMESTAMP'2024-01-31 23:59:59.999999')",
-      "(4, TIMESTAMP'2024-02-01 00:00:00')",
-      "(5, TIMESTAMP'2024-02-29 23:59:59.999999')",
-      "(6, TIMESTAMP'2024-03-01 00:00:00')",
-      "(7, TIMESTAMP'2024-12-31 23:59:59.999999')",
-      "(8, TIMESTAMP'2025-01-01 00:00:00')",
-      "(8, TIMESTAMP'2025-01-01 00:00:00')",
+      "(1, TIMESTAMP_NTZ'2023-12-31 23:59:59.999999')",
+      "(2, TIMESTAMP_NTZ'2024-01-01 00:00:00')",
+      "(3, TIMESTAMP_NTZ'2024-01-31 23:59:59.999999')",
+      "(4, TIMESTAMP_NTZ'2024-02-01 00:00:00')",
+      "(5, TIMESTAMP_NTZ'2024-02-29 23:59:59.999999')",
+      "(6, TIMESTAMP_NTZ'2024-03-01 00:00:00')",
+      "(7, TIMESTAMP_NTZ'2024-12-31 23:59:59.999999')",
+      "(8, TIMESTAMP_NTZ'2025-01-01 00:00:00')",
+      "(8, TIMESTAMP_NTZ'2025-01-01 00:00:00')",
       "(9, NULL)"
     )
     for (batch <- rows.grouped(2)) {
@@ -1981,7 +1980,7 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
           case other => fail(s"${table.outputName}/$label must succeed: $other")
         }
         val values = if (bag.nonEmpty) bag.mkString(", ") else "(NULL, NULL)"
-        val projection = "CAST(id AS INT) AS id, CAST(ts AS TIMESTAMP) AS ts"
+        val projection = "CAST(id AS INT) AS id, CAST(ts AS TIMESTAMP_NTZ) AS ts"
         val oracle = s"SELECT $projection FROM VALUES $values AS expected(id, ts)" +
           (if (bag.nonEmpty) "" else " WHERE false")
         val expectedPath = outputDir
@@ -2000,11 +1999,13 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
       spec.expectation match {
         case Succeeded(result) =>
           val schema = DataType.fromJson(result.metadata.schemaString).asInstanceOf[StructType]
-          require(schema == StructType.fromDDL("id INT, ts TIMESTAMP"))
+          require(schema == StructType.fromDDL("id INT, ts TIMESTAMP_NTZ"))
           require(result.metadata.partitionColumns.isEmpty)
           require(result.metadata.configuration.isEmpty)
-          require(result.protocol.minReaderVersion == 1)
-          require(result.protocol.minWriterVersion == 2)
+          require(result.protocol.minReaderVersion == 3)
+          require(result.protocol.minWriterVersion == 7)
+          require(result.protocol.readerFeatures.get.contains("timestampNtz"))
+          require(result.protocol.writerFeatures.get.contains("timestampNtz"))
         case other => fail(s"${table.outputName} snapshot must succeed: $other")
       }
     }
@@ -3184,15 +3185,16 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
     Row(2, Timestamp.from(Instant.parse(microLast))))
 
   private def createMicroTable(): TableHandle = {
+    setForTest("spark.sql.session.timeZone", "UTC")
     sql("""CREATE TABLE tbl (id INT, ts TIMESTAMP) USING delta TBLPROPERTIES (
       'delta.minReaderVersion' = '1', 'delta.minWriterVersion' = '2',
       'delta.checkpointPolicy' = 'classic',
       'delta.checkpoint.writeStatsAsStruct' = 'true',
       'delta.checkpoint.writeStatsAsJson' = 'false')""")
     sql("""INSERT INTO tbl SELECT /*+ COALESCE(1) */ * FROM VALUES
-      (1, TIMESTAMP '2024-01-01 00:00:00.123456'),
-      (2, TIMESTAMP '2024-01-01 00:00:00.123789'),
-      (2, TIMESTAMP '2024-01-01 00:00:00.123789') AS rows(id, ts)""")
+      (1, TIMESTAMP '2024-01-01 00:00:00.123456Z'),
+      (2, TIMESTAMP '2024-01-01 00:00:00.123789Z'),
+      (2, TIMESTAMP '2024-01-01 00:00:00.123789Z') AS rows(id, ts)""")
     val t = registerTable("tbl")
     val adds = CommitLog.read(t.sourcePath, 1).collect { case a: AddFile => a }
     require(adds.size == 1, "The timestamp bounds must describe one file with all three rows")
@@ -3204,10 +3206,10 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
     val tableOutputDir = outputDir.resolve(workloadName)
     val queries = Seq(
       ("all", null, microRows),
-      ("lower_edge", "ts <= TIMESTAMP '2024-01-01 00:00:00.123456'", microRows.take(1)),
-      ("upper_edge", "ts >= TIMESTAMP '2024-01-01 00:00:00.123789'", microRows.drop(1)),
-      ("outside", "ts < TIMESTAMP '2024-01-01 00:00:00.123456' OR " +
-        "ts > TIMESTAMP '2024-01-01 00:00:00.123789'", Seq.empty[Row]))
+      ("lower_edge", "ts <= TIMESTAMP '2024-01-01 00:00:00.123456Z'", microRows.take(1)),
+      ("upper_edge", "ts >= TIMESTAMP '2024-01-01 00:00:00.123789Z'", microRows.drop(1)),
+      ("outside", "ts < TIMESTAMP '2024-01-01 00:00:00.123456Z' OR " +
+        "ts > TIMESTAMP '2024-01-01 00:00:00.123789Z'", Seq.empty[Row]))
 
     for (version <- Seq[java.lang.Long](null, 1L)) {
       val suffix = if (version == null) "latest" else "v1"
@@ -3501,7 +3503,7 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
   }.toSet
 
   private def createEpochTable(): TableHandle = {
-    require(spark.conf.get("spark.sql.session.timeZone") == "UTC")
+    setForTest("spark.sql.session.timeZone", "UTC")
     sql("""CREATE TABLE tbl (id INT, ts TIMESTAMP, ntz TIMESTAMP_NTZ, d DATE,
       p_ts TIMESTAMP, p_ntz TIMESTAMP_NTZ, p_d DATE) USING delta
       PARTITIONED BY (p_ts, p_ntz, p_d) TBLPROPERTIES (
@@ -3720,13 +3722,14 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
     read("all_v7", null, all, 7L)
     for ((field, index, kind) <- Seq(("ts", 1, "TIMESTAMP"), ("ntz", 2, "TIMESTAMP_NTZ"),
         ("p_ts", 4, "TIMESTAMP"), ("p_ntz", 5, "TIMESTAMP_NTZ"))) {
+      val offset = if (kind == "TIMESTAMP") "Z" else ""
       for ((id, wall, _, _) <- epochValues) {
         val expected = if (kind == "TIMESTAMP") Timestamp.from(Instant.parse(wall + "Z"))
           else java.time.LocalDateTime.parse(wall)
-        read(s"${field}_eq_$id", s"$field = $kind '${wall.replace('T', ' ')}'",
+        read(s"${field}_eq_$id", s"$field = $kind '${wall.replace('T', ' ')}$offset'",
           all.filter(_.get(index) == expected))
       }
-      read(s"${field}_negative", s"$field < $kind '1970-01-01 00:00:00'",
+      read(s"${field}_negative", s"$field < $kind '1970-01-01 00:00:00$offset'",
         all.filter { r =>
           if (kind == "TIMESTAMP") r.getTimestamp(index).before(Timestamp.from(Instant.EPOCH))
           else r.getAs[java.time.LocalDateTime](index)
@@ -3738,13 +3741,13 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
       read(s"${field}_$day", s"$field = DATE '$day'",
         all.filter(_.getDate(index) == java.sql.Date.valueOf(day)))
     }
-    read("cross_negative_hits", "ts = TIMESTAMP '1969-12-31 23:59:59.999999' AND " +
+    read("cross_negative_hits", "ts = TIMESTAMP '1969-12-31 23:59:59.999999Z' AND " +
       "p_ntz = TIMESTAMP_NTZ '1969-12-31 23:59:59.999' AND p_d < DATE '1970-01-01'",
       all.filter(r => r.getInt(0) == 4 && r.getTimestamp(4) ==
         Timestamp.from(Instant.parse("1969-12-31T23:59:59.999Z"))))
-    read("outside_stats", "ts < TIMESTAMP '1969-12-31 23:59:59.998999' OR " +
+    read("outside_stats", "ts < TIMESTAMP '1969-12-31 23:59:59.998999Z' OR " +
       "ntz > TIMESTAMP_NTZ '1970-01-01 00:00:00.001'", Seq.empty)
-    read("outside_partitions", "p_ts < TIMESTAMP '1969-12-31 23:59:59.998999' OR " +
+    read("outside_partitions", "p_ts < TIMESTAMP '1969-12-31 23:59:59.998999Z' OR " +
       "p_ntz > TIMESTAMP_NTZ '1970-01-01 00:00:00.001'", Seq.empty)
     for (version <- Seq[java.lang.Long](null, 7L)) {
       snapshotSpec(t, version = version).assert { spec =>
