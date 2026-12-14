@@ -22,9 +22,9 @@ import scala.jdk.CollectionConverters._
 
 import org.apache.hadoop.fs.{Path => HadoopPath}
 import org.apache.spark.sql.Row
-import org.apache.spark.sql.delta.DeltaLog
 import org.apache.spark.sql.types.{DataType, IntegerType, StringType, StructType}
 
+import io.delta.workload.deltaharness.DeltaHarness
 import io.delta.workload.WorkloadTestSuite
 import io.delta.workload.deltaharness.{Format => HarnessFormat}
 import io.delta.workload.engine.{RowComparison, SnapshotResolver}
@@ -641,7 +641,6 @@ class ReadsSuite extends WorkloadTestSuite("reads") {
       // stale reference to it cannot make the relocated fixture pass by accident.
       org.apache.commons.io.FileUtils.deleteDirectory(parent.toFile)
       assert(!Files.exists(parent) && !Files.exists(source))
-      DeltaLog.clearCache()
       info(s"paths source removed: $source; relocated root: $dir")
     }
     Seq[java.lang.Long](0L, 1L, 2L, null).foreach { version =>
@@ -650,10 +649,10 @@ class ReadsSuite extends WorkloadTestSuite("reads") {
         assert(!Files.exists(source))
         assert(spec.query == SnapshotQuery(version = Some(v)))
         assert(spec.expectation == Succeeded(expectedSnapshot))
-        val snapshot = DeltaLog.forTable(spark, copiedTable.toString).getSnapshotAt(v)
-        assert(snapshot.allFiles.collect().map(_.path).toSet ==
+        val snapshot = DeltaHarness.get.openLog(spark, copiedTable.toString).getSnapshotAt(v)
+        assert(snapshot.allFiles.select("path").collect().map(_.getString(0)).toSet ==
           renamedAdds.take(v.toInt).map(_.path).toSet)
-        assert(snapshot.logSegment.checkpointProvider.version == -1L)
+        assert(snapshot.checkpointVersion == -1L)
       }
     }
     val projected = new StructType().add("value", StringType).add("id", IntegerType)

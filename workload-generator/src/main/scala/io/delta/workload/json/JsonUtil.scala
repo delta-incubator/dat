@@ -163,8 +163,27 @@ object JsonUtil {
 
   private val prettyWriter = mapper.writerWithDefaultPrettyPrinter()
 
-  def writeSpec(path: Path, spec: Any): Unit =
-    Files.write(path, prettyWriter.writeValueAsBytes(spec))
+  /** Write a spec, recording relocatable error paths for specs under a corpus case directory. */
+  def writeSpec(path: Path, spec: Any): Unit = {
+    val json = mapper.valueToTree[JsonNode](spec)
+    val error = json.path("error")
+    if (path.getParent.getFileName.toString == "specs" && error.has("errorMessage")) {
+      val directory = path.getParent.getParent
+      val prefix = directory.toAbsolutePath.toString + "/"
+      val message = error.path("errorMessage").asText()
+      if (message.contains(prefix)) {
+        error.asInstanceOf[com.fasterxml.jackson.databind.node.ObjectNode]
+          .put("errorMessage", message.replace(prefix, "{{DAT_CORPUS_PATH}}/"))
+        val manifest = directory.resolve(".dat-paths.json")
+        val existing = if (Files.exists(manifest))
+          mapper.readValue(Files.readAllBytes(manifest), classOf[Array[String]]).toSeq
+        else Seq.empty
+        Files.write(manifest, prettyWriter.writeValueAsBytes(
+          (existing :+ directory.relativize(path).toString).distinct.sorted))
+      }
+    }
+    Files.write(path, prettyWriter.writeValueAsBytes(json))
+  }
 
 
   /** Deserialize a spec file as the given concrete type; call sites pass `classOf[...]`. */

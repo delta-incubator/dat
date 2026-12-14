@@ -164,6 +164,30 @@ class WorkloadGeneratorSuite extends AnyFunSuite with BeforeAndAfterAll with Wor
     assert(actual.count() == 3, "Should have 3 rows")
   }
 
+  test("read: count-only capture validates the count without expected rows") {
+    assertPassed(run("count_only") { _ =>
+      sql("CREATE TABLE tbl (id INT) USING delta")
+      sql("INSERT INTO tbl VALUES (1), (1), (NULL)")
+      readSpec(registerTable("tbl"), countOnly = true)
+    })
+    val specName = "count_only_read_all"
+    val path = specs("count_only").resolve(s"$specName.json")
+    val spec = JsonUtil.readSpecAs(path, classOf[ReadSpec])
+    val counts = spec.expectation match {
+      case Succeeded(value) => value
+      case error => fail(error.toString)
+    }
+    assert(counts.rowCount == 3)
+    val data = expected("count_only").resolve(specName)
+    assert(Files.exists(data.resolve(".count-only")))
+    assert(!Files.exists(data.resolve("expected_data")))
+    ReadCapture.validateFromSpec(_spark, delta("count_only"), data, path)
+    JsonUtil.writeSpec(path, spec.copy(expectation = Succeeded(counts.copy(rowCount = 4))))
+    intercept[IllegalArgumentException] {
+      ReadCapture.validateFromSpec(_spark, delta("count_only"), data, path)
+    }
+  }
+
   test("read: predicate filters rows correctly") {
     val results = run("t_r2") { _ =>
       sql("CREATE TABLE tbl (id INT, val STRING) USING delta")
@@ -795,6 +819,10 @@ class WorkloadGeneratorSuite extends AnyFunSuite with BeforeAndAfterAll with Wor
           case other => other
         }
       }
+      mutateTable(t) { dir =>
+        // Later checksums still contain the original metadata and bypass the edited commit.
+        Seq(0L, 1L).foreach(v => Files.deleteIfExists(dir.resolve(f"_delta_log/$v%020d.crc")))
+      }
       snapshotSpec(t)
     }
     assertPassed(results)
@@ -802,6 +830,12 @@ class WorkloadGeneratorSuite extends AnyFunSuite with BeforeAndAfterAll with Wor
       delta("t_mc3").resolve("_delta_log/00000000000000000000.json")), "UTF-8")
     assert(content.contains("test.property"), "Modified property should be present")
     assert(content.contains("hello"), "Modified property value should be present")
+    val snapshot = JsonUtil.readSpecAs(
+      specs("t_mc3").resolve("t_mc3_snapshot.json"), classOf[SnapshotSpec])
+    snapshot.expectation match {
+      case Succeeded(value) => assert(value.metadata.configuration("test.property") == "hello")
+      case error => fail(s"Expected the modified metadata to load: $error")
+    }
   }
 
   // =========================================================================

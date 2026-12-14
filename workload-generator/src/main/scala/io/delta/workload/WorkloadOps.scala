@@ -69,7 +69,8 @@ trait WorkloadOps {
       timestamp: java.time.Instant = null,
       columns: Option[Seq[String]] = None,
       name: Option[String] = None,
-      expectError: ErrorExpectation = AutoDetect): SpecRef[ReadSpec] = {
+      expectError: ErrorExpectation = AutoDetect,
+      countOnly: Boolean = false): SpecRef[ReadSpec] = {
     val ctx = WorkloadContext.current
     // Format the declared Instant to the timestampAsOf-safe wall-clock string here, at the DSL edge
     // (the only place a SparkSession is available), so the query carries a String everywhere.
@@ -80,7 +81,7 @@ trait WorkloadOps {
     val config = ReadSpecConfig(
       specName,
       ReadQuery(ctx.toOption(version), timestampStr, Option(predicate), columns),
-      expectError)
+      expectError = expectError, countOnly = countOnly)
     ctx.getTableSpec(table).readSpecs += config
     new SpecRef(config)
   }

@@ -87,6 +87,7 @@ private[workload] class TableDecl(
 
 private[workload] case class ReadSpecConfig(
     name: String, query: ReadQuery,
+    countOnly: Boolean = false,
     expectError: ErrorExpectation = AutoDetect) extends HasAssertion[ReadSpec] {
   val specClass = classOf[ReadSpec]
 }

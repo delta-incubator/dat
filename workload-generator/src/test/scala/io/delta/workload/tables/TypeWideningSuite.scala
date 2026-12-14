@@ -472,8 +472,8 @@ class TypeWideningSuite extends WorkloadTestSuite("type_widening") {
             case Seq(from, to) =>
               (DataType.fromDDL(from.dataType).json, DataType.fromDDL(to.dataType).json)
           }.toSeq
-          require(changes.map(c => (s"\"${c.getString("fromType")}\"",
-            s"\"${c.getString("toType")}\"")) == expectedChanges,
+          require(changes.map(c => ("\"" + c.getString("fromType") + "\"",
+            "\"" + c.getString("toType") + "\"")) == expectedChanges,
             s"Unexpected widening history at $version: $changes")
         case other => fail(s"Snapshot at $version must succeed: $other")
       }

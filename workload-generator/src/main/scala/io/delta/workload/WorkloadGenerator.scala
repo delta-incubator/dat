@@ -19,11 +19,14 @@ package io.delta.workload
 import java.nio.file.{Files, Path}
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 import org.apache.commons.io.FileUtils
 import org.apache.spark.sql.SparkSession
 
 import io.delta.workload.capture.{CdfCapture, CheckpointCapture, CrcCapture, ReadCapture, SnapshotCapture, TableInfoCapture}
+import io.delta.workload.deltaharness.DeltaHarness
+import io.delta.workload.engine.SpecOutcome
 import io.delta.workload.json.JsonUtil
 import io.delta.workload.model._
 import io.delta.workload.validate.WorkloadValidator
@@ -70,6 +73,7 @@ object WorkloadGenerator {
     val specsDir = testOutputDir.resolve("specs")
     Files.createDirectories(specsDir)
     Files.createDirectories(testOutputDir.resolve("expected"))
+    DeltaHarness.get.captureSessionSettings(spark, testOutputDir)
 
     // Copy the Delta table, skipping two kinds of file:
     //  - transient `.crc.<uuid>.tmp` files some engines write and delete shortly after, which can
@@ -107,7 +111,8 @@ object WorkloadGenerator {
     val readNames = mutable.ArrayBuffer[String]()
     for (rs <- ts.readSpecs) {
       ReadCapture.capture(spark, dirName, destTablePath, testOutputDir, specsDir,
-        name = rs.name, query = rs.query, expectError = rs.expectError)
+        name = rs.name, query = rs.query, expectError = rs.expectError,
+        countOnly = rs.countOnly)
       val specName = s"${dirName}_${rs.name}"
       readNames += specName
       checkAssertion(rs, specsDir.resolve(s"$specName.json"))
@@ -160,7 +165,8 @@ object WorkloadGenerator {
       TableInfoCapture.write(spark, destTablePath, testOutputDir,
         name = dirName, description = ts.description, tags = ts.tags)
     } catch {
-      case e: Throwable if ts.mutations.nonEmpty =>
+      case NonFatal(e) if ts.mutations.nonEmpty =>
+        SpecOutcome.rethrowFatal(e)
         System.err.println(s"WARN: skipping table_info.json for mutated table $dirName: ${e.getMessage}")
     }
 

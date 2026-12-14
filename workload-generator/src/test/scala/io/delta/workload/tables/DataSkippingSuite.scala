@@ -33,8 +33,6 @@ import org.apache.parquet.hadoop.example.{ExampleParquetWriter, GroupReadSupport
 import org.apache.parquet.hadoop.util.HadoopInputFile
 import org.apache.parquet.schema.{LogicalTypeAnnotation, PrimitiveType}
 import org.apache.spark.sql.Row
-import org.apache.spark.sql.delta.DeltaLog
-import org.apache.spark.sql.delta.deletionvectors.RoaringBitmapArray
 import org.apache.spark.sql.functions.{col, lit, when}
 import org.apache.spark.sql.types.{ArrayType, BooleanType, DataType, DecimalType, IntegerType,
   StringType, StructType, TimestampNTZType, TimestampType}
@@ -2513,8 +2511,14 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
         require(r.partitionValues.contains(original.partitionValues))
         require(r.size.contains(original.size) && r.deletionVector.isEmpty)
         require(r.baseRowId.isEmpty && r.defaultRowCommitVersion.isEmpty)
-        require(r.stats.forall(s => JsonUtil.mapper.readTree(s) ==
-          JsonUtil.mapper.readTree(original.stats.get)))
+        // Writers may retain only numRecords in Remove stats.
+        r.stats.foreach { json =>
+          val stats = JsonUtil.mapper.readTree(json)
+          val addStats = JsonUtil.mapper.readTree(original.stats.get)
+          require(stats.isObject && stats.fields().asScala.forall { field =>
+            field.getValue == addStats.get(field.getKey)
+          })
+        }
       }
       val rewritten = commits(4).collect { case a: AddFile => a }
       require(rewritten.nonEmpty)
@@ -4713,7 +4717,7 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
       case (row, index) if !row.isNullAt(0) && row.getInt(0) == -7 => index.toLong
     }
     val dvBytes = payload(table.sourcePath, dv)
-    assert(RoaringBitmapArray.readFrom(dvBytes).toArray.toSeq == positions)
+    assert(DeltaHarness.get.deletionVectorRows(dvBytes) == positions)
     val fileBytes = Files.readAllBytes(table.sourcePath.resolve(deleted.path))
     // Physical stats include the deleted row. These bounds remain conservative for the DV.
     // Model a partial-stats writer followed by a stats-only update, not an autostats service.
@@ -4772,11 +4776,10 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
       assert(CommitLog.read(dir, 4L) == Seq(Txn("readiness_e2e_51_tail", 1L)))
       assert(Files.readAllBytes(dir.resolve(deleted.path)).sameElements(fileBytes))
       assert(payload(dir, dv).sameElements(dvBytes))
-      DeltaLog.clearCache()
-      val replay = DeltaLog.forTable(spark, dir.toString).update()
+      val replay = DeltaHarness.get.openLog(spark, dir.toString).update()
       assert(replay.version == 4L)
-      assert(replay.logSegment.checkpointProvider.version == 3L)
-      assert(replay.logSegment.deltas.map(_.getPath.getName) == Seq(f"${4L}%020d.json"))
+      assert(replay.checkpointVersion == 3L)
+      assert(replay.deltaFileNames == Seq(f"${4L}%020d.json"))
       (2L to 4L).foreach { version =>
         val snapshot = DeltaHarness.get.openLog(spark, dir.toString).getSnapshotAt(version)
         val active = snapshot.allFiles.select("json").collect().toSeq
@@ -4847,7 +4850,8 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
       val liquid = mode == "liquid"
       val clusterBy = if (liquid) "CLUSTER BY (id, value)" else ""
       sql(s"""CREATE TABLE tbl (id INT, value STRING) USING delta $clusterBy TBLPROPERTIES (
-        'delta.enableDeletionVectors' = 'false', 'delta.checkpointInterval' = '1000',
+        'delta.enableDeletionVectors' = 'false', 'delta.enableRowTracking' = 'false',
+        'delta.checkpointInterval' = '1000',
         'delta.checkpointPolicy' = 'classic')""")
       sql("""INSERT INTO tbl SELECT /*+ COALESCE(1) */ * FROM VALUES
         (8, 'late'), (3, CAST(NULL AS STRING)), (3, CAST(NULL AS STRING)),
@@ -4870,7 +4874,8 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
       assert(metadata.format == io.delta.workload.log.Format())
       assert(metadata.partitionColumns.isEmpty)
       assert(metadata.configuration == Map("delta.enableDeletionVectors" -> "false",
-        "delta.checkpointInterval" -> "1000", "delta.checkpointPolicy" -> "classic"))
+        "delta.enableRowTracking" -> "false", "delta.checkpointInterval" -> "1000",
+        "delta.checkpointPolicy" -> "classic"))
       val domains = before(0L).collect { case d: DomainMetadata => d }
       if (liquid) {
         assert(domains.size == 1 && domains.head.domain == "delta.clustering")
@@ -4884,7 +4889,8 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
         Some(2L), None)
       assert(unoptimized.schema == schema)
       RowComparison.assertRowsEqual(literal, unoptimized, s"$mode before OPTIMIZE")
-      sql(if (liquid) "OPTIMIZE tbl" else "OPTIMIZE tbl ZORDER BY (id, value)")
+      DeltaHarness.get.optimize(spark, table.sourcePath,
+        if (liquid) Nil else Seq("id", "value"))
       val optimized = CommitLog.read(table.sourcePath, 3L)
       val adds = optimized.collect { case a: AddFile => a }
       val removes = optimized.collect { case r: RemoveFile => r }
@@ -4893,7 +4899,8 @@ class DataSkippingSuite extends WorkloadTestSuite("data_skipping")
       assert(adds.forall(!_.dataChange) && removes.forall(!_.dataChange))
       val inputAdds = before.values.flatten.collect { case a: AddFile => a }.toSeq
       assert(removes.map(_.path).toSet == inputAdds.map(_.path).toSet)
-      assert(adds.forall(_.clusteringProvider == (if (liquid) Some("liquid") else None)))
+      val provider = if (liquid) Some(DeltaHarness.get.clusteringProvider) else None
+      assert(adds.forall(_.clusteringProvider == provider))
       assert(optimized.collect { case m: Metadata => m }.isEmpty)
       assert(optimized.collect { case p: Protocol => p }.isEmpty)
       assert(optimized.collect { case d: DomainMetadata => d }.isEmpty)

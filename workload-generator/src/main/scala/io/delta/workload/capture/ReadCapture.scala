@@ -34,7 +34,8 @@ object ReadCapture {
       spark: SparkSession, testId: String, tablePath: Path,
       outputDir: Path, specsDir: Path, name: String,
       query: ReadQuery = ReadQuery(),
-      expectError: ErrorExpectation = AutoDetect): Unit = {
+      expectError: ErrorExpectation = AutoDetect,
+      countOnly: Boolean = false): Unit = {
 
     val specName = s"${testId}_$name"
     require(!(query.version.isDefined && query.timestamp.isDefined),
@@ -56,8 +57,8 @@ object ReadCapture {
       // Resolve scanned files from the uncached plan: a cached DataFrame reports no inputFiles,
       // and validation re-derives them the same (uncached) way.
       val inputFilePaths = df.inputFiles.map(_.split("/").last).toSet
-      df = df.cache()
-      val count = df.count()
+      if (!countOnly) df = df.cache()
+      val count = if (countOnly) df.rdd.count() else df.count()
       val allAddFiles = snapshot.allFiles.select("path", "json").collect()
       val scannedRows = allAddFiles.filter { r =>
         inputFilePaths.contains(r.getString(0).split("/").last)
@@ -66,7 +67,8 @@ object ReadCapture {
       val totalFileCount = allAddFiles.length.toLong
 
       try {
-        writeExpectedData(expectedDir, df, count, specName)
+        if (countOnly) Files.createFile(expectedDir.resolve(".count-only"))
+        else writeExpectedData(expectedDir, df, count, specName)
         writeExpectedMetadata(spark, expectedDir, addFilesJson)
         Succeeded(ReadResult(count, addFilesJson.length, totalFileCount - addFilesJson.length))
       } finally {
@@ -128,16 +130,22 @@ object ReadCapture {
           .write.format("noop").mode("overwrite").save()
         None
       }
-    } { _ => // success: validate the rows (and, unless write-derived, the scanned files)
+    } { expected => // success: validate the rows and scanned files
       val rereadDf = SnapshotResolver.applyFilters(
         SnapshotResolver.buildDeltaReader(spark, tablePath, spec.query.version, spec.query.timestamp),
         spec.query.predicate, spec.query.columns)
 
       val expectedDataPath = expectedDir.resolve("expected_data")
-      require(Files.exists(expectedDataPath),
-        s"Validation FAILED for $specName: expected_data is missing")
-      RowComparison.assertRowsEqual(
-        spark.read.parquet(expectedDataPath.toString), rereadDf, specName)
+      if (Files.exists(expectedDir.resolve(".count-only"))) {
+        val actual = rereadDf.rdd.count()
+        require(actual == expected.rowCount,
+          s"Validation FAILED for $specName: expected ${expected.rowCount} rows, got $actual")
+      } else {
+        require(Files.exists(expectedDataPath),
+          s"Validation FAILED for $specName: expected_data is missing")
+        RowComparison.assertRowsEqual(
+          spark.read.parquet(expectedDataPath.toString), rereadDf, specName)
+      }
 
       // checkMetadata is false only for write-derived specs: a replayed table has different
       // physical files than capture, so its scanned-file set cannot match by construction.
