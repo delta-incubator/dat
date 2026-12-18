@@ -257,8 +257,7 @@ readSpec(t,
   timestamp: String,      // time travel by timestamp (mutually exclusive with version)
   predicate: String,      // SQL WHERE clause
   columns: Seq[String],   // column projection
-  name: String,           // override auto-generated spec name
-  countOnly: Boolean      // omit expected rows; validate the exact row count
+  name: String            // override auto-generated spec name
 )
 ```
 
@@ -287,8 +286,6 @@ Or on error (corrupt table, bad version, unsupported protocol):
 Auto-naming: `read` → `read_v0` → `read_id_gt_5` → `read_cols_id` → `read_v2_id_gt_5_cols_id_name`.
 
 Expected data: `expected/<test>_<name>/expected_data/*.parquet` (typed row comparison, order-independent) and `expected/<test>_<name>/expected_metadata/*.parquet` (scanned AddFile actions).
-
-Use `countOnly = true` for an explicitly count-only fixture. It writes a `.count-only` marker instead of expected rows; capture and self-validation still scan the data and verify the exact count and scanned files.
 
 ### `snapshotSpec(t, ...)`
 

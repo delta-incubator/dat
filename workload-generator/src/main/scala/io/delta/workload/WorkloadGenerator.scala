@@ -111,8 +111,7 @@ object WorkloadGenerator {
     val readNames = mutable.ArrayBuffer[String]()
     for (rs <- ts.readSpecs) {
       ReadCapture.capture(spark, dirName, destTablePath, testOutputDir, specsDir,
-        name = rs.name, query = rs.query, expectError = rs.expectError,
-        countOnly = rs.countOnly)
+        name = rs.name, query = rs.query, expectError = rs.expectError)
       val specName = s"${dirName}_${rs.name}"
       readNames += specName
       checkAssertion(rs, specsDir.resolve(s"$specName.json"))

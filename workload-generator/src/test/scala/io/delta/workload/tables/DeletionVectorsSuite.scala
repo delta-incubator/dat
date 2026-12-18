@@ -794,7 +794,6 @@ class DeletionVectorsSuite extends WorkloadTestSuite("deletion_vectors") {
     // The original table has a DV that removes ~50000 rows
     sql("DELETE FROM tbl WHERE value >= 0 AND value < 50000")
     val t = registerTable("tbl")
-    readSpec(t, name = Some("full_table_count"), countOnly = true)
     snapshotSpec(t)
   }
 
