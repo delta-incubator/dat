@@ -535,7 +535,7 @@ class ColumnMappingSuite extends WorkloadTestSuite("column_mapping") {
         // Earlier protocol/metadata/file history is absent: v5 checkpoint remains required.
         // Keep v5 for version lookup and v6 as the actual post-checkpoint replay tail.
         val stream = Files.list(logDir)
-        val files = try stream.iterator().asScala.toSeq finally stream.close()
+        val files = try stream.iterator().asScala.toVector finally stream.close()
         files.filter { path =>
           val name = path.getFileName.toString
           name.endsWith(".crc") ||

@@ -51,7 +51,7 @@ object TableInfoCapture {
       }
 
       val commitFiles = listLog(_.filter(p =>
-        p.toString.endsWith(".json") && !p.toString.contains("checkpoint")).toSeq)
+        p.getFileName.toString.matches("[0-9]{20}[.]json")).toVector)
 
       val numCommits = commitFiles.size
 
@@ -78,7 +78,7 @@ object TableInfoCapture {
           (cp.version, cp.parts.getOrElse(1L).toInt)
         } else {
           val cpFiles = listLog(_.map(_.getFileName.toString)
-            .filter(n => n.contains("checkpoint") && n.endsWith(".parquet")).toSeq)
+            .filter(n => n.contains("checkpoint") && n.endsWith(".parquet")).toVector)
           val maxVersion = cpFiles.flatMap { n =>
             try Some(n.split("\\.")(0).toLong)
             catch { case _: NumberFormatException => None }

@@ -16,10 +16,14 @@
 
 package io.delta.workload
 
+import java.nio.file.Files
+
+import org.apache.spark.SparkException
 import org.apache.spark.sql.types.{IntegerType, StringType, StructField, StructType}
 import org.scalatest.funsuite.AnyFunSuite
 
 import io.delta.workload.deltaharness.Protocol
+import io.delta.workload.engine.SpecOutcome
 import io.delta.workload.json.JsonUtil
 import io.delta.workload.model._
 
@@ -108,4 +112,40 @@ class SpecSerdeSuite extends AnyFunSuite {
     assert(mapper.readTree(json).get("type").asText() == "struct")
     assert(mapper.readValue(json, classOf[StructType]) == st)
   }
+
+  test("captured errors preserve causes and serialize case-relative paths and manifests") {
+    val root = Files.createTempDirectory("dat-error-spec")
+    try {
+      val directory = Files.createDirectories(root.resolve("case/specs"))
+      val path = directory.resolve("read.json")
+      val missing = root.resolve("case/delta/missing.parquet")
+      val cause = new java.io.FileNotFoundException(missing.toString)
+      val wrapper = new SparkException("file wrapper", cause)
+      val outcome = SpecOutcome.captureExpectation[ReadResult](throw wrapper)
+      assert(outcome == Failed(SpecError("SparkException", s"file wrapper\nCaused by: $cause")))
+      assert(SpecOutcome.runErrorCode(throw wrapper).contains("SparkException"))
+      val manifest = root.resolve("case/.dat-paths.json")
+      Files.writeString(manifest, "[\"metadata.json\"]")
+      JsonUtil.writeSpec(path, ReadSpec(ReadQuery(), outcome))
+      val captured = JsonUtil.readSpecAs(path, classOf[ReadSpec])
+      val message = cause.toString.replace(root.resolve("case").toString, "{{DAT_CORPUS_PATH}}")
+      assert(captured.expectation ==
+        Failed(SpecError("SparkException", s"file wrapper\nCaused by: $message")))
+      assert(mapper.readValue(Files.readAllBytes(manifest), classOf[Array[String]]).toSeq ==
+        Seq("metadata.json", "specs/read.json"))
+      JsonUtil.writeSpec(path, ReadSpec(ReadQuery(), outcome))
+      assert(mapper.readValue(Files.readAllBytes(manifest), classOf[Array[String]]).length == 2)
+    } finally org.apache.commons.io.FileUtils.deleteDirectory(root.toFile)
+  }
+
+  test("generation propagates direct and wrapped assertion and VM errors") {
+    for (fatal <- Seq(new AssertionError("generation assertion"), new OutOfMemoryError("fatal"));
+      wrapped <- Seq(false, true)) {
+      val error = if (wrapped) new RuntimeException("wrapper", fatal) else fatal
+      assert(intercept[Error](SpecOutcome.captureExpectation[ReadResult](throw error)) eq fatal)
+      assert(intercept[Error](SpecOutcome.runErrorCode(throw error)) eq fatal)
+      assert(intercept[Error](SpecOutcome.rethrowFatal(error)) eq fatal)
+    }
+  }
+
 }

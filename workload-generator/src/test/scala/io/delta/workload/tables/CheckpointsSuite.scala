@@ -26,7 +26,7 @@ import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.util.HadoopInputFile
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.functions.{col, lit, map => sparkMap, when}
-import org.apache.spark.sql.types.{DataType, IntegerType, StringType, StructType}
+import org.apache.spark.sql.types.{DataType, IntegerType, MetadataBuilder, StringType, StructType}
 
 import io.delta.workload.{TableHandle, WorkloadTestSuite}
 import io.delta.workload.deltaharness.{Format => HarnessFormat}
@@ -1065,7 +1065,10 @@ class CheckpointsSuite extends WorkloadTestSuite("checkpoints")
               .otherwise(col("add")))
             val temp = Files.createTempDirectory("e2e43-checkpoint-")
             try {
-              padded.coalesce(1).write.mode("overwrite").parquet(temp.toString)
+              // Hash partitioning can leave a part without Adds; pad its footer too.
+              padded.withMetadata("add",
+                new MetadataBuilder().putString("e2e43.padding", padding).build())
+                .coalesce(1).write.mode("overwrite").parquet(temp.toString)
               val parts = Files.list(temp)
               val part = try parts.iterator().asScala
                 .filter(_.getFileName.toString.endsWith(".parquet")).toVector

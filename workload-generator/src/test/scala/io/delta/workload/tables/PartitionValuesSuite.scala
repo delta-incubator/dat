@@ -231,7 +231,7 @@ class PartitionValuesSuite extends WorkloadTestSuite("partition_values")
       assert(moved.forall(add => !originals.exists(_.path == add.path)))
       // Require JSON replay: no checkpoint or Delta CRC may retain the original file paths.
       val stream = Files.list(tableDir.resolve("_delta_log"))
-      val files = try stream.iterator().asScala.toSeq finally stream.close()
+      val files = try stream.iterator().asScala.toVector finally stream.close()
       assert(!files.exists(_.getFileName.toString.contains("checkpoint")))
       files.filter(_.getFileName.toString.endsWith(".crc")).foreach(Files.delete)
       println("Metadata-partition layout oracle passed: conflicting and non-Hive directories")

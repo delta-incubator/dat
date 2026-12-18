@@ -810,7 +810,7 @@ class SchemaEvolutionSuite extends WorkloadTestSuite("schema_evolution") {
         println(s"Replacement source action: $caseName v$v $line")
       }
       val stream = Files.list(logDir)
-      val files = try stream.iterator().asScala.toSeq finally stream.close()
+      val files = try stream.iterator().asScala.toVector finally stream.close()
       if (checkpointed) {
         val checkpoints = files.filter(_.getFileName.toString.endsWith(".checkpoint.parquet"))
         assert(checkpoints.size == 1)

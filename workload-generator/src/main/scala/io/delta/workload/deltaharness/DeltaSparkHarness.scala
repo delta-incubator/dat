@@ -16,14 +16,24 @@
 
 package io.delta.workload.deltaharness
 
+import java.io.DataInputStream
+import java.nio.file.{Files, Path, Paths}
+
+import scala.collection.JavaConverters._
 import scala.collection.mutable
+
+import org.apache.hadoop.fs.{Path => HadoopPath}
 
 import org.apache.spark.sql.{DataFrame, SparkSession}
 import org.apache.spark.sql.delta.{DeltaLog, DeltaOperations, Snapshot => DeltaSnapshot}
-import org.apache.spark.sql.delta.actions.{Action, AddFile, DomainMetadata, FileAction, SetTransaction}
+import org.apache.spark.sql.delta.actions.{Action, AddFile, DeletionVectorDescriptor, DomainMetadata, FileAction, SetTransaction}
 // Hide Spark's types.Metadata so the unqualified `Metadata` is this package's typed case class.
 import org.apache.spark.sql.types.{Metadata => _, _}
 
+import org.apache.spark.sql.delta.deletionvectors.RoaringBitmapArray
+import org.apache.spark.sql.delta.storage.dv.DeletionVectorStore
+import org.apache.spark.sql.delta.util.FileNames
+import io.delta.workload.log.DeletionVector
 import io.delta.workload.model.{AddDomainMetadata, AppTxn}
 
 class DeltaSparkHarness extends SparkRowMaterializer {
@@ -75,6 +85,54 @@ class DeltaSparkHarness extends SparkRowMaterializer {
     fileActions.collect { case a: AddFile => a.path }
   }
 
+  private def descriptor(dv: DeletionVector): DeletionVectorDescriptor = {
+    val offset = dv.offset.asInstanceOf[Option[Number]].map(n => Math.toIntExact(n.longValue()))
+    DeletionVectorDescriptor(dv.storageType, dv.pathOrInlineDv, offset,
+      dv.sizeInBytes, dv.cardinality)
+  }
+
+  override def deletionVectorPath(table: Path, dv: DeletionVector): Path =
+    Paths.get(descriptor(dv).absolutePath(new HadoopPath(table.toUri)).toUri.getPath)
+
+  override def deletionVectorBytes(table: Path, dv: DeletionVector): Array[Byte] = {
+    if (dv.storageType == "i") descriptor(dv).inlineData
+    else {
+      require(dv.storageType == "u")
+      val file = deletionVectorPath(table, dv)
+      require(file.normalize().startsWith(table.normalize()))
+      val offset = descriptor(dv).offset.get
+      require(offset > 0)
+      require(Files.size(file) >= offset.toLong + 4L + dv.sizeInBytes + 4L)
+      val input = new DataInputStream(Files.newInputStream(file))
+      try {
+        require(input.readByte() == DeletionVectorStore.DV_FILE_FORMAT_VERSION_ID_V1)
+        input.skipNBytes(offset.toLong - 1L)
+        DeletionVectorStore.readRangeFromStream(input, dv.sizeInBytes)
+      } finally input.close()
+    }
+  }
+
+  override def inlineDeletionVector(bytes: Array[Byte], cardinality: Long): DeletionVector = {
+    val dv = DeletionVectorDescriptor.inlineInLog(bytes, cardinality)
+    DeletionVector(dv.storageType, dv.pathOrInlineDv, dv.offset, dv.sizeInBytes, dv.cardinality)
+  }
+
+  override def deletionVectorRows(bytes: Array[Byte]): Seq[Long] =
+    RoaringBitmapArray.readFrom(bytes).toArray.toSeq
+
+  override def compactLog(spark: SparkSession, table: Path, start: Long, end: Long): String = {
+    val log = DeltaLog.forTable(spark, table.toString)
+    val replay = new RetainedLogReplay
+    (start to end).foreach { version =>
+      val lines = Files.readAllLines(table.resolve(f"_delta_log/$version%020d.json"))
+      replay.append(version, lines.asScala.iterator.map(Action.fromJson))
+    }
+    val path = FileNames.compactedDeltaFile(log.logPath, start, end)
+    log.store.write(path, replay.checkpoint.map(_.json),
+      overwrite = false, log.newDeltaHadoopConf())
+    path.getName
+  }
+
   override def schemaAt(
       spark: SparkSession, tablePath: String, version: Option[Long]): StructType = {
     val log = openLog(spark, tablePath)
@@ -93,6 +151,8 @@ private class DeltaSparkLogView(inner: DeltaLog) extends LogView {
 
 private class DeltaSparkResolvedSnapshot(inner: DeltaSnapshot) extends ResolvedSnapshot {
   override def version: Long = inner.version
+  override def checkpointVersion: Long = inner.logSegment.checkpointProvider.version
+  override def deltaFileNames: Seq[String] = inner.logSegment.deltas.map(_.getPath.getName).toSeq
 
   override def snapshot: Snapshot = {
     val p = inner.protocol

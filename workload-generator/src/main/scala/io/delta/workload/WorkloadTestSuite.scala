@@ -149,7 +149,7 @@ abstract class WorkloadTestSuite(override val suiteName: String)
         testFun
 
         if (_ctx.tableSpecs.isEmpty) {
-          info("No tables declared (missing registerTable()?)")
+          fail("No tables declared (missing registerTable()?)")
         } else {
           // Single-table tests use the workload name as directory
           if (_ctx.tableSpecs.size == 1) {

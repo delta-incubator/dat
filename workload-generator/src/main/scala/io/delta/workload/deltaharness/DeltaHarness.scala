@@ -21,6 +21,7 @@ import java.nio.file.Path
 import org.apache.spark.sql.{DataFrame, SparkSession}
 import org.apache.spark.sql.types.StructType
 
+import io.delta.workload.log.DeletionVector
 import io.delta.workload.model.{AddDomainMetadata, AppTxn}
 
 /**
@@ -83,6 +84,29 @@ trait DeltaHarness {
    */
   def commit(spark: SparkSession, tablePath: String, req: CommitRequest): Seq[String]
 
+  /** Preserve engine-dependent SQL settings used to capture this case. */
+  def captureSessionSettings(spark: SparkSession, directory: Path): Unit = ()
+
+  /** Restore captured settings in an isolated session when the engine requires it. */
+  def withValidationSession[T](spark: SparkSession, directory: Path)(f: SparkSession => T): T =
+    f(spark)
+
+  /** Engine codecs keep DV bytes and row positions out of the portable suite's dependencies. */
+  def deletionVectorPath(table: Path, dv: DeletionVector): Path
+  def deletionVectorBytes(table: Path, dv: DeletionVector): Array[Byte]
+  def inlineDeletionVector(bytes: Array[Byte], cardinality: Long): DeletionVector
+  def deletionVectorRows(bytes: Array[Byte]): Seq[Long]
+
+  /** Write an engine-reconciled minor compaction and return its log filename. */
+  def compactLog(spark: SparkSession, table: Path, start: Long, end: Long): String
+
+  def clusteringProvider: String = "liquid"
+
+  def optimize(spark: SparkSession, table: Path, zOrder: Seq[String]): Unit = {
+    val columns = if (zOrder.isEmpty) "" else zOrder.mkString(" ZORDER BY (", ",", ")")
+    spark.sql(s"OPTIMIZE delta.`${table.toString.replace("`", "``")}`$columns")
+  }
+
   /** The table's schema at `version` (latest if None). */
   def schemaAt(spark: SparkSession, tablePath: String, version: Option[Long]): StructType
 
@@ -104,6 +128,8 @@ trait LogView {
 
 trait ResolvedSnapshot {
   def version: Long
+  def checkpointVersion: Long
+  def deltaFileNames: Seq[String]
   /** Typed protocol + metadata for this snapshot. */
   def snapshot: Snapshot
   /**

@@ -570,6 +570,8 @@ class CorruptionSuite extends WorkloadTestSuite("corruption") {
       val f = dir.resolve("_delta_log/00000000000000000000.json")
       val bytes = java.nio.file.Files.readAllBytes(f)
       java.nio.file.Files.write(f, java.util.Arrays.copyOf(bytes, 10))
+      // Remove the checksum that still contains valid protocol and metadata.
+      java.nio.file.Files.deleteIfExists(f.resolveSibling("00000000000000000000.crc"))
     }
     readSpec(t)
     snapshotSpec(t)

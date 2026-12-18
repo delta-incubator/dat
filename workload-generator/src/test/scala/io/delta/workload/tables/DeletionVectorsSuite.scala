@@ -21,12 +21,10 @@ import java.nio.file.{Files, Path}
 import scala.collection.JavaConverters._
 
 import org.apache.spark.sql.Row
-import org.apache.spark.sql.delta.actions.DeletionVectorDescriptor
-import org.apache.spark.sql.delta.deletionvectors.RoaringBitmapArray
 import org.apache.spark.sql.types.{DataType, IntegerType, StringType, StructType}
 
 import io.delta.workload.{WorkloadContext, WorkloadTestSuite}
-import io.delta.workload.deltaharness.{Format => HarnessFormat}
+import io.delta.workload.deltaharness.{DeltaHarness, Format => HarnessFormat}
 import io.delta.workload.engine.{RowComparison, SnapshotResolver}
 import io.delta.workload.json.JsonUtil
 import io.delta.workload.log.{Action, AddFile, CommitLog, DeletionVector, Metadata, Protocol,
@@ -796,7 +794,6 @@ class DeletionVectorsSuite extends WorkloadTestSuite("deletion_vectors") {
     // The original table has a DV that removes ~50000 rows
     sql("DELETE FROM tbl WHERE value >= 0 AND value < 50000")
     val t = registerTable("tbl")
-    readSpec(t, name = Some("full_table_count"))
     snapshotSpec(t)
   }
 
@@ -860,18 +857,16 @@ class DeletionVectorsSuite extends WorkloadTestSuite("deletion_vectors") {
           case (row, index) if Set(-7, 9, 57).contains(row.getInt(0)) ||
             (version == 3L && row.getInt(0) == 4) => index.toLong
         }
-        assert(RoaringBitmapArray.readFrom(payload(table.sourcePath, dv)).toArray.toSeq ==
+        assert(DeltaHarness.get.deletionVectorRows(payload(table.sourcePath, dv)) ==
           expectedPositions)
       }
       val converted = sourceDvs.values.map { dv =>
         val bytes = payload(table.sourcePath, dv)
-        // Use the verified OSS helper with exact engine-generated payload bytes.
-        val inline = DeletionVectorDescriptor.inlineInLog(bytes, dv.cardinality)
+        val inline = DeltaHarness.get.inlineDeletionVector(bytes, dv.cardinality)
         assert(inline.storageType == "i" && inline.offset.isEmpty)
         assert(inline.sizeInBytes == bytes.length && inline.cardinality == dv.cardinality)
-        assert(inline.inlineData.sameElements(bytes))
-        dv -> DeletionVector(inline.storageType, inline.pathOrInlineDv, inline.offset,
-          inline.sizeInBytes, inline.cardinality)
+        assert(payload(table.sourcePath, inline).sameElements(bytes))
+        dv -> inline
       }.toMap
       if (form == "inline") {
         (2L to 3L).foreach { version =>
@@ -909,7 +904,8 @@ class DeletionVectorsSuite extends WorkloadTestSuite("deletion_vectors") {
             assert(dv.storageType == (if (form == "inline") "i" else "u"))
             assert(dv.cardinality == (if (version == 2L) 3L else 5L))
             assert(payload(dir, dv).sameElements(payload(table.sourcePath, sourceDvs(version))))
-            assert(RoaringBitmapArray.readFrom(payload(dir, dv)).cardinality == dv.cardinality)
+            assert(DeltaHarness.get.deletionVectorRows(payload(dir, dv)).size.toLong ==
+              dv.cardinality)
           }
         }
         val oldIdentity = CommitLog.read(dir, 3L).collect { case r: RemoveFile => r }

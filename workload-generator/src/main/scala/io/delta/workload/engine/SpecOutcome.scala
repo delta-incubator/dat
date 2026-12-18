@@ -61,7 +61,13 @@ object SpecOutcome {
   def captureExpectation[R](body: => SpecExpectation[R]): SpecExpectation[R] =
     try body
     catch {
-      case NonFatal(e) => Failed(SpecError(extractErrorCode(e), Option(e.getMessage).getOrElse("")))
+      case NonFatal(e) =>
+        rethrowFatal(e)
+        val cause = Iterator.iterate[Throwable](e)(_.getCause).takeWhile(_ != null).toVector.last
+        // Generic Spark file-read wrappers omit the cause from their own message.
+        val message = Option(e.getMessage).getOrElse("") +
+          (if (cause ne e) s"\nCaused by: $cause" else "")
+        Failed(SpecError(extractErrorCode(e), message))
     }
 
   /**
@@ -88,7 +94,15 @@ object SpecOutcome {
 
   /** Re-run an operation purely to capture its error code (None = it succeeded). Non-fatal only. */
   def runErrorCode(body: => Option[String]): Option[String] =
-    try body catch { case NonFatal(e) => Some(extractErrorCode(e)) }
+    try body catch {
+      case NonFatal(e) =>
+        rethrowFatal(e)
+        Some(extractErrorCode(e))
+    }
+
+  private[workload] def rethrowFatal(error: Throwable): Unit =
+    Iterator.iterate(error)(_.getCause).takeWhile(_ != null)
+      .find(cause => cause.isInstanceOf[Error] || !NonFatal(cause)).foreach(throw _)
 
   def extractErrorCode(e: Throwable): String = e match {
     case st: org.apache.spark.SparkThrowable =>

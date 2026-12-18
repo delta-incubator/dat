@@ -21,9 +21,9 @@ import java.nio.file.{Files, Path}
 import scala.collection.JavaConverters._
 
 import org.apache.spark.sql.Row
-import org.apache.spark.sql.delta.DeltaLog
 import org.apache.spark.sql.types.{DataType, IntegerType, StringType, StructType}
 
+import io.delta.workload.deltaharness.DeltaHarness
 import io.delta.workload.WorkloadTestSuite
 import io.delta.workload.deltaharness.{Format => HarnessFormat}
 import io.delta.workload.engine.{RowComparison, SnapshotResolver}
@@ -279,8 +279,6 @@ class LogReplaySuite extends WorkloadTestSuite("log_replay") {
 
   // Minor log compaction and automatic compaction.
   test("e2e_56_minor_log_compaction") {
-    import org.apache.spark.sql.delta.actions.{Action => SparkAction, InMemoryLogReplay}
-    import org.apache.spark.sql.delta.util.FileNames
 
     sql("""CREATE TABLE tbl (id INT, value STRING) USING delta TBLPROPERTIES (
       'delta.enableDeletionVectors' = 'false', 'delta.checkpointInterval' = '1000',
@@ -318,17 +316,8 @@ class LogReplaySuite extends WorkloadTestSuite("log_replay") {
     // Follow the pinned OSS DeltaLogMinorCompactionSuite: reconcile [0, 3], with
     // no retention pruning, then serialize the existing OSS checkpoint iterator.
     // Concatenating commits would retain cancelled adds and commitInfo, which is invalid.
-    val replay = new InMemoryLogReplay(None, None)
-    (0L to 3L).foreach { v =>
-      val lines = Files.readAllLines(table.sourcePath.resolve(f"_delta_log/$v%020d.json"))
-      replay.append(v, lines.asScala.iterator.map(SparkAction.fromJson))
-    }
-    val sourceLog = DeltaLog.forTable(spark, table.sourcePath.toString)
-    val compactedPath = FileNames.compactedDeltaFile(sourceLog.logPath, 0L, 3L)
-    val compactedName = "00000000000000000000.00000000000000000003.compacted.json"
-    assert(compactedPath.getName == compactedName)
-    sourceLog.store.write(compactedPath, replay.checkpoint.map(_.json),
-      overwrite = false, sourceLog.newDeltaHadoopConf())
+    val compactedName = DeltaHarness.get.compactLog(spark, table.sourcePath, 0L, 3L)
+    assert(compactedName == "00000000000000000000.00000000000000000003.compacted.json")
     val compactedBytes = Files.readAllBytes(table.sourcePath.resolve(s"_delta_log/$compactedName"))
     val compacted = Files.readAllLines(table.sourcePath.resolve(s"_delta_log/$compactedName"))
       .asScala.map(Action.parse).toSeq
@@ -376,12 +365,12 @@ class LogReplaySuite extends WorkloadTestSuite("log_replay") {
       snapshotSpec(table, version = version).assert { spec =>
         assert(spec.query == SnapshotQuery(version = Some(v)))
         assert(spec.expectation == Succeeded(expectedSnapshot))
-        val snapshot = DeltaLog.forTable(spark, copiedTable.toString).getSnapshotAt(v)
-        val selected = snapshot.logSegment.deltas.map(_.getPath.getName)
+        val snapshot = DeltaHarness.get.openLog(spark, copiedTable.toString).getSnapshotAt(v)
+        val selected = snapshot.deltaFileNames
         val expected = if (v < 3L) (0L to v).map(n => f"$n%020d.json")
           else Seq(compactedName) ++ (4L to v).map(n => f"$n%020d.json")
         assert(selected == expected)
-        assert(snapshot.logSegment.checkpointProvider.version == -1L)
+        assert(snapshot.checkpointVersion == -1L)
         info(s"compact v$v selected log files: " + selected.mkString(","))
       }
     }
@@ -527,9 +516,10 @@ class LogReplaySuite extends WorkloadTestSuite("log_replay") {
       snapshotSpec(table, version = version).assert { spec =>
         assert(spec.query == SnapshotQuery(version = Some(v)))
         assert(spec.expectation == Succeeded(expectedSnapshot))
-        val snapshot = DeltaLog.forTable(spark, copiedTable.toString).getSnapshotAt(v)
-        assert(snapshot.allFiles.collect().map(_.path).toSet == activePaths(v))
-        assert(snapshot.logSegment.checkpointProvider.version == -1L)
+        val snapshot = DeltaHarness.get.openLog(spark, copiedTable.toString).getSnapshotAt(v)
+        val paths = snapshot.allFiles.select("path").collect().map(_.getString(0)).toSet
+        assert(paths == activePaths(v))
+        assert(snapshot.checkpointVersion == -1L)
       }
     }
     // Literal, duplicate-sensitive bags are independent of captured expectations.
